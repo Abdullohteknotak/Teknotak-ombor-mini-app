@@ -26,10 +26,10 @@
     .topbar {
       position: sticky; top: 0; z-index: 20; background: var(--card);
       border-bottom: 1px solid var(--border); padding: 10px 14px;
-      display: flex; justify-content: space-between; align-items: center;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
     }
     .topbar-title { font-weight: 700; font-size: 15px; }
-    .topbar-sub { font-size: 12px; color: var(--hint); }
+    .topbar-sub { font-size: 12px; color: var(--hint); cursor: pointer; margin-top: 1px; }
     .pill {
       display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
       background: rgba(37, 99, 235, 0.12); color: var(--btn);
@@ -131,6 +131,7 @@
     @keyframes spin { to { transform: rotate(360deg); } }
     .muted { color: var(--hint); font-size: 12px; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
     .hidden { display: none !important; }
     .stat-box { background: var(--bg); padding: 10px; border-radius: 10px; }
     .stat-val { font-weight: 700; font-size: 15px; margin-top: 2px; }
@@ -145,7 +146,7 @@
 <div class="topbar">
   <div>
     <div class="topbar-title" id="topUser">Yuklanmoqda...</div>
-    <div class="topbar-sub" id="topRate">1 USD = ... UZS</div>
+    <div class="topbar-sub" id="topRate" onclick="openRateModal()">1 USD = ... UZS</div>
   </div>
   <div class="row">
     <span class="pill" id="topRole">...</span>
@@ -186,6 +187,7 @@ if (tg) { tg.ready(); tg.expand(); }
 let STATE = {
   user: null,
   rate: 12800,
+  rateInfo: null,
   products: [],
   clients: [],
   defects: [],
@@ -258,6 +260,7 @@ async function apiCall(action, payload = {}) {
 function applyFreshData(data) {
   STATE.user = data.user;
   STATE.rate = data.rate;
+  STATE.rateInfo = data.rateInfo || null;
   STATE.products = data.products || [];
   STATE.clients = data.clients || [];
   STATE.defects = data.defects || [];
@@ -267,7 +270,15 @@ function applyFreshData(data) {
   STATE.lastOp = data.lastOp || null;
 
   document.getElementById("topUser").textContent = STATE.user.name;
-  document.getElementById("topRate").textContent = `1 USD = ${fmt(STATE.rate)} UZS`;
+  const ri = STATE.rateInfo;
+  if (ri) {
+    const rangeTxt = ri.low !== ri.high ? ` (${fmt(ri.low)}–${fmt(ri.high)})` : "";
+    const warnTxt = ri.isOutdated ? ` <span class="badge-amber">⚠️</span>` : "";
+    document.getElementById("topRate").innerHTML = `💱 <b>${fmt(ri.current)}</b> UZS${rangeTxt}${warnTxt} ▾`;
+  } else {
+    document.getElementById("topRate").textContent = `1 USD = ${fmt(STATE.rate)} UZS`;
+  }
+
   document.getElementById("topRole").textContent = STATE.user.role === "admin" ? "Admin" : "Sotuvchi";
   document.getElementById("bottomNav").classList.remove("hidden");
   document.getElementById("nav-report").classList.toggle("hidden", STATE.user.role !== "admin");
@@ -323,6 +334,55 @@ function render() {
   else if (STATE.tab === "debt") renderDebtTab(root);
   else if (STATE.tab === "stock") renderStockTab(root);
   else if (STATE.tab === "report") renderReportTab(root);
+}
+
+// ==================== VALYUTA KURSI MODALI (TARIX VA TAHLIL) ====================
+function openRateModal() {
+  const ri = STATE.rateInfo;
+  if (!ri) return;
+
+  const renderStatBlock = (title, st) => {
+    if (!st) return `<div class="stat-box" style="margin-top:8px;"><div class="muted">${title}: hali tarix yo'q</div></div>`;
+    return `
+      <div class="stat-box" style="margin-top:8px;">
+        <div class="muted" style="margin-bottom:6px;">${title} (${st.count} ta yozuv)</div>
+        <div class="grid3">
+          <div><div class="muted">🟢 Eng yuqori olish</div><div style="font-weight:700;">${fmt(st.min)}</div><div class="muted" style="font-size:10px;">${esc(st.minDate)}</div></div>
+          <div><div class="muted">⚖️ O'rtasi</div><div class="badge-green" style="font-size:15px;">${fmt(st.mid)}</div></div>
+          <div><div class="muted">🔵 Eng arzon sotish</div><div style="font-weight:700;">${fmt(st.max)}</div><div class="muted" style="font-size:10px;">${esc(st.maxDate)}</div></div>
+        </div>
+      </div>`;
+  };
+
+  const histHtml = (ri.history || []).map(h => `
+    <div style="padding:7px 0; border-bottom:1px solid var(--border); font-size:12px;">
+      <div class="row">
+        <b>⚖️ ${fmt(h.mid)} UZS</b>
+        <span class="muted">${esc(h.date)}</span>
+      </div>
+      <div class="muted">🟢 ${fmt(h.low)} — 🔵 ${fmt(h.high)}${h.cbu ? ` | MB: ${fmt(h.cbu)}` : ""}${h.user ? ` | ${esc(h.user)}` : ""}</div>
+    </div>`).join("") || `<div class="muted" style="margin-top:6px;">Hali tarix yozilmagan</div>`;
+
+  openModal(`
+    <div class="modal-head">
+      <div class="modal-title">💱 Valyuta kursi (Avtomatik)</div>
+      <button class="close-btn" onclick="closeModal()">✕</button>
+    </div>
+    <div class="stat-box">
+      <div class="row">
+        <span class="muted">Joriy ishchi (o'rta) kurs:</span>
+        <span class="muted">${ri.updatedDate ? `Sana: ${esc(ri.updatedDate)}` : "Yangilanmagan"} ${ri.isOutdated ? `<span class="badge-amber">⚠️</span>` : "✅"}</span>
+      </div>
+      <div class="grid3" style="margin-top:6px;">
+        <div><div class="muted">🟢 Eng yuqori olish</div><div class="stat-val">${fmt(ri.low)}</div></div>
+        <div><div class="muted">⚖️ O'rtasi</div><div class="stat-val badge-green">${fmt(ri.current)}</div></div>
+        <div><div class="muted">🔵 Eng arzon sotish</div><div class="stat-val">${fmt(ri.high)}</div></div>
+      </div>
+    </div>
+    ${renderStatBlock("📅 Oxirgi 30 kun", ri.stats30)}
+    <div style="margin-top:12px;"><b>📜 Oxirgi kurslar tarixi</b></div>
+    ${histHtml}
+  `);
 }
 
 // ==================== 1. SOTUV TABI ====================
@@ -511,7 +571,7 @@ function updateChkRem() {
   const paid = parseFloat(document.getElementById("chkPaid").value) || 0;
   const paidInBase = conv(paid, CHK.payCur, CHK.cur);
   const rem = round2(CHK.soldSum - paidInBase);
-  const convInfo = CHK.payCur !== CHK.cur ? `<div class="muted" style="margin-bottom:6px;">💱 Kurs (${fmt(STATE.rate)}) bo'yicha: <b>${fmt(paidInBase)} ${CHK.cur}</b></div>` : "";
+  const convInfo = CHK.payCur !== CHK.cur ? `<div class="muted" style="margin-bottom:6px;">💱 O'rta kurs (${fmt(STATE.rate)}) bo'yicha: <b>${fmt(paidInBase)} ${CHK.cur}</b></div>` : "";
 
   if (rem > 0.01) {
     box.innerHTML = convInfo + `
@@ -544,7 +604,7 @@ async function submitSale() {
   closeModal(); applyFreshData(data); toast("✅ " + data.message);
 }
 
-// ==================== 2. AMALLAR TABI (KIRIM + 5 TA YANGI AMAL) ====================
+// ==================== 2. AMALLAR TABI ====================
 let RET = { condition: "good", refundMode: "debt", payType: "Naqd", payCur: "USD" };
 
 function renderOpsTab(root) {
@@ -682,11 +742,11 @@ function renderOpsTab(root) {
         <button class="btn btn-green" style="margin-top:12px;" onclick="submitWarrantyOrBonus('bonus_item', 'bon')">🎁 Bonus saqlash</button>
       </div>`;
   } else if (STATE.opsMode === "kit") {
-    if (STATE.products.length < 2) return box.innerHTML = `<div class="card muted">Komplekt ajratish uchun kamida 2 ta tovar (komplekt va detal) bazada bo'lishi kerak. Avval ➕ Yangi tovar orqali qo'shing.</div>`;
+    if (STATE.products.length < 2) return box.innerHTML = `<div class="card muted">Komplekt ajratish uchun kamida 2 ta tovar (komplekt va detal) bazada bo'lishi kerak.</div>`;
     box.innerHTML = `
       <div class="card">
         <b>🧩 Komplekt tovarni ajratish</b>
-        <div class="muted" style="margin-top:4px;">Komplekt ombordan kamayadi, tanlangan qismlar omborga qo'shiladi. Agar detal ro'yxatda bo'lmasa, avval <b>➕ Yangi tovar</b> da 0 qoldiq bilan qo'shing.</div>
+        <div class="muted" style="margin-top:4px;">Komplekt ombordan kamayadi, tanlangan qismlar omborga qo'shiladi.</div>
         <label>Ajratiladigan komplekt tovar (➖)</label>
         <select id="kitMain">${prodOptionsHtml(false)}</select>
         <label>Nechta komplekt ajratiladi?</label>
@@ -738,7 +798,6 @@ function renderOpsTab(root) {
   }
 }
 
-// Vozvrat yordamchilari
 function updateRetDefaults() {
   const idx = Number(document.getElementById("retProd").value);
   const p = STATE.products[idx];
@@ -772,16 +831,12 @@ function updateRetInfo() {
   if (RET.refundMode !== "debt") { el.innerHTML = ""; return; }
   const name = (document.getElementById("retClient").value || "").trim().toLowerCase();
   const cli = STATE.clients.find(c => c.name.toLowerCase() === name);
-  if (cli) {
-    el.innerHTML = `📌 Mijozning joriy qarzi: <b>${fmt(cli.debtUzs)} UZS</b> | <b>${fmt(cli.debtUsd)} USD</b>`;
-  } else {
-    el.innerHTML = `ℹ️ Qarzidan ayirish uchun qarzdor mijozni tanlang.`;
-  }
+  if (cli) el.innerHTML = `📌 Mijozning joriy qarzi: <b>${fmt(cli.debtUzs)} UZS</b> | <b>${fmt(cli.debtUsd)} USD</b>`;
+  else el.innerHTML = `ℹ️ Qarzidan ayirish uchun qarzdor mijozni tanlang.`;
 }
 
 async function submitReturn() {
-  const idx = Number(document.getElementById("retProd").value);
-  const p = STATE.products[idx];
+  const p = STATE.products[Number(document.getElementById("retProd").value)];
   const client = document.getElementById("retClient").value.trim();
   const qty = parseFloat(document.getElementById("retQty").value) || 0;
   const returnSum = parseFloat(document.getElementById("retSum").value) || 0;
@@ -819,7 +874,6 @@ async function submitWarrantyOrBonus(action, prefix) {
   applyFreshData(data); toast("✅ " + data.message);
 }
 
-// Komplekt qismlari ro'yxati
 function addKitPart() {
   const p = STATE.products[Number(document.getElementById("kitPartSel").value)];
   const qty = parseFloat(document.getElementById("kitPartQty").value) || 0;
@@ -829,10 +883,7 @@ function addKitPart() {
   else STATE.kitParts.push({ prodName: p.name, unit: p.unit, qty });
   renderKitPartsList();
 }
-function removeKitPart(i) {
-  STATE.kitParts.splice(i, 1);
-  renderKitPartsList();
-}
+function removeKitPart(i) { STATE.kitParts.splice(i, 1); renderKitPartsList(); }
 function renderKitPartsList() {
   const el = document.getElementById("kitPartsList");
   if (!el) return;
@@ -853,12 +904,9 @@ async function submitDisassembleKit() {
   if (!kitProd || kitQty <= 0) return toast("Komplekt va sonini kiriting!");
   if (STATE.kitParts.length === 0) return toast("Kamida bitta qism qo'shing!");
 
-  const data = await apiCall("disassemble_kit", {
-    kitName: kitProd.name, kitQty, parts: STATE.kitParts, note
-  });
+  const data = await apiCall("disassemble_kit", { kitName: kitProd.name, kitQty, parts: STATE.kitParts, note });
   if (!data.ok) return toast("❌ " + data.error);
-  STATE.kitParts = [];
-  applyFreshData(data); toast("✅ " + data.message);
+  STATE.kitParts = []; applyFreshData(data); toast("✅ " + data.message);
 }
 
 async function submitIncoming() {
@@ -995,7 +1043,7 @@ function updateDpRem() {
   const paid = parseFloat(document.getElementById("dpPaid").value) || 0;
   const paidInDebt = conv(paid, DP.payCur, DP.debtCur);
   const rem = round2(DP.target - paidInDebt);
-  const info = DP.payCur !== DP.debtCur ? `<div class="muted" style="margin-bottom:6px;">💱 Kurs bo'yicha: <b>${fmt(paidInDebt)} ${DP.debtCur}</b></div>` : "";
+  const info = DP.payCur !== DP.debtCur ? `<div class="muted" style="margin-bottom:6px;">💱 O'rta kurs (${fmt(STATE.rate)}) bo'yicha: <b>${fmt(paidInDebt)} ${DP.debtCur}</b></div>` : "";
   if (rem > 0.01) {
     box.innerHTML = info + `
       <div class="card" style="background:var(--bg); margin:0;">
@@ -1105,7 +1153,7 @@ function renderStockListOnly() {
     </div>`).join("") || `<div class="card muted">Tovar topilmadi</div>`;
 }
 
-// ==================== 5. ADMIN HISOBOT TABI ====================
+// ==================== 5. ADMIN HISOBOT TABI (AVTOMATIK KURS) ====================
 function renderReportTab(root) {
   const d = STATE.daily;
   if (!d) return root.innerHTML = `<div class="card muted">Ma'lumot yo'q</div>`;
@@ -1114,8 +1162,27 @@ function renderReportTab(root) {
   const outUzs = (d.cashOut && d.cashOut.UZS) || 0;
   const outUsd = (d.cashOut && d.cashOut.USD) || 0;
   const sp = d.special || { returnCount: 0, returnSum: {UZS:0,USD:0}, defectCount: 0, defectVal: {UZS:0,USD:0}, warrantyCount: 0, warrantyVal: {UZS:0,USD:0}, bonusCount: 0, bonusVal: {UZS:0,USD:0}, kitCount: 0 };
+  const ri = STATE.rateInfo || { current: STATE.rate, low: STATE.rate, high: STATE.rate, updatedDate: "", isOutdated: false };
 
   root.innerHTML = `
+    <div class="card">
+      <div class="row">
+        <b>💱 Valyuta kursi (Avtomatik)</b>
+        <button class="btn btn-sm btn-outline" onclick="openRateModal()">📜 Tarix</button>
+      </div>
+      <div class="muted" style="margin-top:4px;">
+        Har kuni 09:30 va 14:30 da banklardan avtomatik yangilanadi • Sana: <b>${ri.updatedDate || "—"}</b>
+      </div>
+      <div class="stat-box" style="margin-top:8px;">
+        <div class="grid3">
+          <div><div class="muted">🟢 Eng yuqori olish</div><div class="stat-val">${fmt(ri.low)}</div></div>
+          <div><div class="muted">⚖️ O'rta kurs</div><div class="stat-val badge-green">${fmt(ri.current)}</div></div>
+          <div><div class="muted">🔵 Eng arzon sotish</div><div class="stat-val">${fmt(ri.high)}</div></div>
+        </div>
+      </div>
+      <button class="btn btn-outline" style="margin-top:8px;" onclick="refreshAutoRate()">🔄 Bank kursini hozir yangilash</button>
+    </div>
+
     <div class="card">
       <div class="row" style="margin-bottom:8px;"><b>📊 Kunlik yakun (${esc(d.today)})</b><span class="muted">Kirim: ${d.kirimCount} | Sotuv: ${d.saleCount}</span></div>
       <div class="grid2" style="margin-bottom:8px;">
@@ -1147,14 +1214,6 @@ function renderReportTab(root) {
       </div>
     </div>
 
-    <div class="card">
-      <b>💱 Valyuta kursi</b>
-      <div class="row" style="margin-top:8px;">
-        <input type="number" id="newRateInp" value="${STATE.rate}" />
-        <button class="btn btn-sm" style="white-space:nowrap;" onclick="submitNewRate()">Saqlash</button>
-      </div>
-    </div>
-
     ${STATE.lastOp ? `
       <div class="card">
         <b>🗑 Oxirgi faol operatsiya</b>
@@ -1168,12 +1227,11 @@ function renderReportTab(root) {
   `;
 }
 
-async function submitNewRate() {
-  const rate = parseFloat(document.getElementById("newRateInp").value) || 0;
-  if (rate < 100) return toast("Kursni to'g'ri kiriting!");
-  const data = await apiCall("set_rate", { rate });
+async function refreshAutoRate() {
+  const data = await apiCall("auto_rate");
   if (!data.ok) return toast("❌ " + data.error);
-  applyFreshData(data); toast("✅ Kurs yangilandi");
+  applyFreshData(data);
+  toast("✅ " + data.message);
 }
 
 async function confirmDeleteLast() {
