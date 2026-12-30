@@ -55,6 +55,7 @@
     .btn-outline { background: transparent; color: var(--text); border: 1px solid var(--border); }
     .btn-green { background: var(--green); color: #fff; }
     .btn-red { background: var(--red); color: #fff; }
+    .btn-amber { background: var(--amber); color: #fff; }
     .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .chip {
       padding: 6px 10px; border-radius: 9px; border: 1px solid var(--border);
@@ -67,6 +68,15 @@
       color: var(--hint); font-weight: 600; font-size: 13px; cursor: pointer;
     }
     .seg button.active { background: var(--btn); color: var(--btn-text); }
+    .ops-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px;
+    }
+    .ops-btn {
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+      padding: 9px 6px; border-radius: 11px; font-size: 12px; font-weight: 600;
+      cursor: pointer; text-align: center;
+    }
+    .ops-btn.active { background: var(--btn); color: var(--btn-text); border-color: var(--btn); }
     .prod-item {
       background: var(--card); border: 1px solid var(--border); border-radius: 12px;
       padding: 11px 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
@@ -75,6 +85,7 @@
     .prod-meta { font-size: 12px; color: var(--hint); margin-top: 2px; }
     .badge-green { color: var(--green); font-weight: 700; }
     .badge-red { color: var(--red); font-weight: 700; }
+    .badge-amber { color: var(--amber); font-weight: 700; }
     .cart-bar {
       position: fixed; left: 12px; right: 12px; bottom: 70px; z-index: 25;
       max-width: 576px; margin: 0 auto; background: var(--btn); color: var(--btn-text);
@@ -123,6 +134,10 @@
     .hidden { display: none !important; }
     .stat-box { background: var(--bg); padding: 10px; border-radius: 10px; }
     .stat-val { font-weight: 700; font-size: 15px; margin-top: 2px; }
+    .kit-part {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 7px 10px; border-radius: 9px; background: var(--bg); margin-top: 6px;
+    }
   </style>
 </head>
 <body>
@@ -147,7 +162,7 @@
 
 <nav class="nav hidden" id="bottomNav">
   <button id="nav-sale" class="active" onclick="switchTab('sale')"><span class="ico">📤</span>Sotuv</button>
-  <button id="nav-in" onclick="switchTab('in')"><span class="ico">📥</span>Kirim</button>
+  <button id="nav-ops" onclick="switchTab('ops')"><span class="ico">⚙️</span>Amallar</button>
   <button id="nav-debt" onclick="switchTab('debt')"><span class="ico">💵</span>Qarzlar</button>
   <button id="nav-stock" onclick="switchTab('stock')"><span class="ico">📦</span>Ombor</button>
   <button id="nav-report" class="hidden" onclick="switchTab('report')"><span class="ico">📊</span>Hisobot</button>
@@ -173,17 +188,20 @@ let STATE = {
   rate: 12800,
   products: [],
   clients: [],
+  defects: [],
   stockValue: null,
+  defectValue: null,
   daily: null,
   lastOp: null,
   tab: "sale",
-  inMode: "kirim",
+  opsMode: "kirim",
+  stockMode: "main",
   search: "",
   cart: [],
-  cartCur: null
+  cartCur: null,
+  kitParts: []
 };
 
-// Yordamchi funksiyalar
 const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const fmt = n => {
   const v = Number(n) || 0;
@@ -199,9 +217,22 @@ function showLoader(on) { document.getElementById("loader").style.display = on ?
 function toast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg; el.style.display = "block";
-  clearTimeout(window._t); window._t = setTimeout(() => el.style.display = "none", 3000);
+  clearTimeout(window._t); window._t = setTimeout(() => el.style.display = "none", 3200);
 }
 function haptic() { try { tg.HapticFeedback.impactOccurred("light"); } catch(e) {} }
+function pickClient(inputId, cliIdx) {
+  const el = document.getElementById(inputId);
+  if (el && STATE.clients[cliIdx]) { el.value = STATE.clients[cliIdx].name; el.dispatchEvent(new Event("input")); }
+}
+function renderClientChips(inputId) {
+  const recent = STATE.clients.map((c, idx) => ({ ...c, idx })).slice(-8).reverse();
+  return `<div class="chips">${recent.map(c => `<span class="chip" onclick="pickClient('${inputId}', ${c.idx})">${esc(c.name)}</span>`).join("")}</div>`;
+}
+function prodOptionsHtml(showPrice) {
+  return STATE.products.map((p, idx) =>
+    `<option value="${idx}">${esc(p.name)} (${fmt(p.stock)} ${esc(p.unit)}${showPrice ? ` | ${fmt(p.price)} ${p.currency}` : ""})</option>`
+  ).join("");
+}
 
 async function apiCall(action, payload = {}) {
   if (!API_URL || API_URL.includes("BU_YERGA")) {
@@ -218,8 +249,7 @@ async function apiCall(action, payload = {}) {
         payload: payload
       })
     });
-    const data = await res.json();
-    return data;
+    return await res.json();
   } finally {
     showLoader(false);
   }
@@ -230,7 +260,9 @@ function applyFreshData(data) {
   STATE.rate = data.rate;
   STATE.products = data.products || [];
   STATE.clients = data.clients || [];
+  STATE.defects = data.defects || [];
   STATE.stockValue = data.stockValue || null;
+  STATE.defectValue = data.defectValue || null;
   STATE.daily = data.daily || null;
   STATE.lastOp = data.lastOp || null;
 
@@ -287,7 +319,7 @@ function render() {
   updateCartBar();
   const root = document.getElementById("appRoot");
   if (STATE.tab === "sale") renderSaleTab(root);
-  else if (STATE.tab === "in") renderInTab(root);
+  else if (STATE.tab === "ops") renderOpsTab(root);
   else if (STATE.tab === "debt") renderDebtTab(root);
   else if (STATE.tab === "stock") renderStockTab(root);
   else if (STATE.tab === "report") renderReportTab(root);
@@ -295,11 +327,6 @@ function render() {
 
 // ==================== 1. SOTUV TABI ====================
 function renderSaleTab(root) {
-  const q = STATE.search.toLowerCase();
-  const list = STATE.products
-    .map((p, idx) => ({ ...p, idx, avail: round2(p.stock - cartQtyOf(p.name)) }))
-    .filter(p => !q || p.name.toLowerCase().includes(q));
-
   root.innerHTML = `
     <div style="margin-bottom:10px;">
       <input class="search" placeholder="🔍 Tovar nomini qidiring..." value="${esc(STATE.search)}" oninput="STATE.search=this.value; renderSaleListOnly()" />
@@ -349,11 +376,11 @@ function openAddCartModal(idx) {
     <div class="muted">Mavjud qoldiq: <b>${fmt(avail)} ${esc(p.unit)}</b> | Narx: <b>${fmt(unitPrice)} ${targetCur}</b></div>
     <label>Miqdor (${esc(p.unit)})</label>
     <input type="number" step="any" id="mQty" value="1" oninput="recalcItemModal(${unitPrice}, '${targetCur}')" />
-    <label>Kelishilgan jami summa (${targetCur}) — pastroq (chegirma) yoki balandroq (ustama) yozish mumkin</label>
+    <label>Kelishilgan jami summa (${targetCur}) — chegirma yoki ustama kiritish mumkin</label>
     <input type="number" step="any" id="mSold" value="${unitPrice}" oninput="recalcItemDiff(${unitPrice}, '${targetCur}')" />
     <div id="mDiffInfo" style="margin:8px 0; font-size:13px;"></div>
     <div class="grid2" style="margin-top:10px;">
-      <button class="btn btn-outline" onclick="resetItemBase(${unitPrice}, '${targetCur}')">O'z narxida</button>
+      <button class="btn btn-outline" onclick="recalcItemModal(${unitPrice}, '${targetCur}')">O'z narxida</button>
       <button class="btn" onclick="confirmAddCart(${idx}, ${unitPrice}, '${targetCur}')">🛒 Savatga qo'shish</button>
     </div>
   `);
@@ -365,9 +392,6 @@ function recalcItemModal(unitPrice, cur) {
   document.getElementById("mSold").value = round2(qty * unitPrice);
   recalcItemDiff(unitPrice, cur);
 }
-function resetItemBase(unitPrice, cur) {
-  recalcItemModal(unitPrice, cur);
-}
 function recalcItemDiff(unitPrice, cur) {
   const qty = parseFloat(document.getElementById("mQty").value) || 0;
   const sold = parseFloat(document.getElementById("mSold").value) || 0;
@@ -378,7 +402,6 @@ function recalcItemDiff(unitPrice, cur) {
   else if (diff < 0) el.innerHTML = `<span class="badge-red">🔻 Zararga / chegirma: -${fmt(Math.abs(diff))} ${cur}</span>`;
   else el.innerHTML = `<span class="muted">Belgilangan o'z narxida: ${fmt(base)} ${cur}</span>`;
 }
-
 function confirmAddCart(idx, unitPrice, targetCur) {
   const p = STATE.products[idx];
   const avail = round2(p.stock - cartQtyOf(p.name));
@@ -419,8 +442,6 @@ function openCartModal() {
     </div>
   `).join("");
 
-  const recentClients = STATE.clients.slice(-8).reverse();
-
   openModal(`
     <div class="modal-head">
       <div class="modal-title">🛒 Savat (${STATE.cart.length} ta tovar)</div>
@@ -435,7 +456,7 @@ function openCartModal() {
 
     <label>Mijoz ismi (tanlang yoki yangi yozing)</label>
     <input id="chkClient" placeholder="Mijoz ismi..." />
-    <div class="chips">${recentClients.map((c, i) => `<span class="chip" onclick="document.getElementById('chkClient').value=STATE.clients[STATE.clients.length-1-${i}].name">${esc(c.name)}</span>`).join("")}</div>
+    ${renderClientChips("chkClient")}
 
     <label>To'lov turi</label>
     <div class="chips" id="ptChips">
@@ -457,7 +478,7 @@ function openCartModal() {
       <div id="chkRemBox" style="margin-top:8px;"></div>
     </div>
 
-    <button class="btn btn-green" style="margin-top:14px;" id="btnSubmitSale" onclick="submitSale()">✅ Sotuvni tasdiqlash</button>
+    <button class="btn btn-green" style="margin-top:14px;" onclick="submitSale()">✅ Sotuvni tasdiqlash</button>
   `);
   updateChkRem();
 }
@@ -467,14 +488,12 @@ function removeCartItem(i) {
   if (STATE.cart.length === 0) { STATE.cartCur = null; closeModal(); render(); }
   else { render(); openCartModal(); }
 }
-
 function setChkPayType(t, el) {
   CHK.payType = t;
   document.querySelectorAll("#ptChips .chip").forEach(c => c.classList.remove("active"));
   el.classList.add("active");
   document.getElementById("chkPayBlock").classList.toggle("hidden", t === "Nasiya");
 }
-
 function setChkPayCur(c, el) {
   CHK.payCur = c;
   document.querySelectorAll("#pcChips .chip").forEach(x => x.classList.remove("active"));
@@ -482,12 +501,10 @@ function setChkPayCur(c, el) {
   document.getElementById("chkCurLbl").textContent = c;
   fillChkFull();
 }
-
 function fillChkFull() {
   document.getElementById("chkPaid").value = conv(CHK.soldSum, CHK.cur, CHK.payCur);
   updateChkRem();
 }
-
 function updateChkRem() {
   const box = document.getElementById("chkRemBox");
   if (!box) return;
@@ -505,9 +522,7 @@ function updateChkRem() {
           <span class="chip ${CHK.remMode === 'disc' ? 'active' : ''}" onclick="CHK.remMode='disc'; updateChkRem()">🤝 Chegirma (rozi bo'lindi)</span>
         </div>
       </div>`;
-  } else {
-    box.innerHTML = convInfo;
-  }
+  } else box.innerHTML = convInfo;
 }
 
 async function submitSale() {
@@ -526,38 +541,174 @@ async function submitSale() {
   });
   if (!data.ok) return toast("❌ " + data.error);
   STATE.cart = []; STATE.cartCur = null;
-  closeModal();
-  applyFreshData(data);
-  toast("✅ " + data.message);
+  closeModal(); applyFreshData(data); toast("✅ " + data.message);
 }
 
-// ==================== 2. KIRIM / YANGI TOVAR / NARX ====================
-function renderInTab(root) {
-  const isAdmin = STATE.user.role === "admin";
-  root.innerHTML = `
-    <div class="seg">
-      <button class="${STATE.inMode === 'kirim' ? 'active' : ''}" onclick="STATE.inMode='kirim'; render()">📥 Kirim</button>
-      <button class="${STATE.inMode === 'new' ? 'active' : ''}" onclick="STATE.inMode='new'; render()">➕ Yangi tovar</button>
-      ${isAdmin ? `<button class="${STATE.inMode === 'price' ? 'active' : ''}" onclick="STATE.inMode='price'; render()">✏️ Narx</button>` : ""}
-    </div>
-    <div id="inContent"></div>
-  `;
-  const box = document.getElementById("inContent");
+// ==================== 2. AMALLAR TABI (KIRIM + 5 TA YANGI AMAL) ====================
+let RET = { condition: "good", refundMode: "debt", payType: "Naqd", payCur: "USD" };
 
-  if (STATE.inMode === "kirim") {
+function renderOpsTab(root) {
+  const isAdmin = STATE.user.role === "admin";
+  const modes = [
+    { id: "kirim", lbl: "📥 Kirim" },
+    { id: "return", lbl: "🔄 Vozvrat" },
+    { id: "kit", lbl: "🧩 Komplekt" },
+    { id: "defect", lbl: "⚠️ Defekt" },
+    { id: "warranty", lbl: "🛡 Garantiya" },
+    { id: "bonus", lbl: "🎁 Bonus" },
+    { id: "new", lbl: "➕ Yangi tovar" }
+  ];
+  if (isAdmin) modes.push({ id: "price", lbl: "✏️ Narx" });
+
+  root.innerHTML = `
+    <div class="ops-grid">
+      ${modes.map(m => `<button class="ops-btn ${STATE.opsMode === m.id ? 'active' : ''}" onclick="STATE.opsMode='${m.id}'; render()">${m.lbl}</button>`).join("")}
+    </div>
+    <div id="opsContent"></div>
+  `;
+  const box = document.getElementById("opsContent");
+  const hasProds = STATE.products.length > 0;
+
+  if (STATE.opsMode === "kirim") {
+    if (!hasProds) return box.innerHTML = `<div class="card muted">Avval ➕ Yangi tovar qo'shing.</div>`;
     box.innerHTML = `
       <div class="card">
+        <b>📥 Tovar kirimi</b>
         <label>Tovarni tanlang</label>
-        <select id="inProd">${STATE.products.map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${fmt(p.stock)} ${esc(p.unit)})</option>`).join("")}</select>
+        <select id="inProd">${prodOptionsHtml(false)}</select>
         <label>Kelgan miqdor</label>
         <input type="number" step="any" id="inQty" placeholder="Masalan: 10" />
         <label>Izoh (yetkazib beruvchi)</label>
         <input id="inNote" placeholder="Masalan: Teknotak" />
         <button class="btn" style="margin-top:12px;" onclick="submitIncoming()">📥 Kirimni saqlash</button>
       </div>`;
-  } else if (STATE.inMode === "new") {
+  } else if (STATE.opsMode === "return") {
+    if (!hasProds) return box.innerHTML = `<div class="card muted">Avval tovar qo'shing.</div>`;
+    const firstProd = STATE.products[0];
+    RET.payCur = firstProd.currency;
     box.innerHTML = `
       <div class="card">
+        <b>🔄 Klientdan qaytgan tovar (Vozvrat)</b>
+        <label>Mijoz ismi</label>
+        <input id="retClient" placeholder="Mijoz ismi..." oninput="updateRetInfo()" />
+        ${renderClientChips("retClient")}
+
+        <label>Qaytgan tovar</label>
+        <select id="retProd" onchange="updateRetDefaults()">${prodOptionsHtml(true)}</select>
+
+        <div class="grid2">
+          <div><label>Miqdor</label><input type="number" step="any" id="retQty" value="1" oninput="updateRetDefaults()" /></div>
+          <div><label>Qaytarilgan qiymat (<span id="retCurLbl">${firstProd.currency}</span>)</label><input type="number" step="any" id="retSum" value="${firstProd.price}" oninput="updateRetInfo()" /></div>
+        </div>
+
+        <label>Tovar holati</label>
+        <div class="chips" id="retCondChips">
+          <span class="chip ${RET.condition === 'good' ? 'active' : ''}" onclick="RET.condition='good'; setActiveChip('retCondChips', this)">✅ Yaroqli (Omborga)</span>
+          <span class="chip ${RET.condition === 'defect' ? 'active' : ''}" onclick="RET.condition='defect'; setActiveChip('retCondChips', this)">⚠️ Defekt (Yaroqsizga)</span>
+        </div>
+
+        <label>Pul hisob-kitobi</label>
+        <div class="chips" id="retModeChips">
+          <span class="chip ${RET.refundMode === 'debt' ? 'active' : ''}" onclick="setRetMode('debt', this)">📉 Qarzidan ayirish</span>
+          <span class="chip ${RET.refundMode === 'cash' ? 'active' : ''}" onclick="setRetMode('cash', this)">💵 Pul qaytarish</span>
+          <span class="chip ${RET.refundMode === 'none' ? 'active' : ''}" onclick="setRetMode('none', this)">🔄 Pulsiz</span>
+        </div>
+
+        <div id="retDebtInfo" class="muted" style="margin-top:6px;"></div>
+
+        <div id="retCashBox" class="${RET.refundMode === 'cash' ? '' : 'hidden'}">
+          <label>Qaytarish turi</label>
+          <div class="chips" id="retPtChips">
+            ${["Naqd","Karta","O'tkazma"].map(t => `<span class="chip ${RET.payType === t ? 'active' : ''}" onclick="RET.payType='${t}'; setActiveChip('retPtChips', this)">${t}</span>`).join("")}
+          </div>
+          <label>Qaytarish valyutasi</label>
+          <div class="chips" id="retPcChips">
+            <span class="chip ${RET.payCur === 'UZS' ? 'active' : ''}" onclick="setRetPayCur('UZS', this)">🇺🇿 UZS</span>
+            <span class="chip ${RET.payCur === 'USD' ? 'active' : ''}" onclick="setRetPayCur('USD', this)">💵 USD</span>
+          </div>
+          <label>Qaytarilgan naqd/karta summa (<span id="retPayCurLbl">${RET.payCur}</span>)</label>
+          <input type="number" step="any" id="retRefundActual" value="${firstProd.price}" />
+        </div>
+
+        <label>Izoh (sabab)</label>
+        <input id="retNote" placeholder="Masalan: o'lchami to'g'ri kelmadi..." />
+        <button class="btn" style="margin-top:12px;" onclick="submitReturn()">🔄 Vozvratni saqlash</button>
+      </div>`;
+    updateRetInfo();
+  } else if (STATE.opsMode === "defect") {
+    if (!hasProds) return box.innerHTML = `<div class="card muted">Avval tovar qo'shing.</div>`;
+    box.innerHTML = `
+      <div class="card">
+        <b>⚠️ Defekt (Yaroqsiz) tovar</b>
+        <div class="muted" style="margin-top:4px;">Asosiy ombordan ayrilib, alohida <b>Defektlar</b> ro'yxatiga tushadi.</div>
+        <label>Tovarni tanlang</label>
+        <select id="defProd">${prodOptionsHtml(true)}</select>
+        <label>Defekt miqdori</label>
+        <input type="number" step="any" id="defQty" value="1" />
+        <label>Sabab / Izoh</label>
+        <input id="defNote" placeholder="Masalan: tashishda singan / zavod braki" />
+        <button class="btn btn-red" style="margin-top:12px;" onclick="submitDefect()">⚠️ Defektga chiqarish</button>
+      </div>`;
+  } else if (STATE.opsMode === "warranty") {
+    if (!hasProds) return box.innerHTML = `<div class="card muted">Avval tovar qo'shing.</div>`;
+    box.innerHTML = `
+      <div class="card">
+        <b>🛡 Garantiyaga berilgan tovar</b>
+        <label>Mijoz ismi</label>
+        <input id="warClient" placeholder="Mijoz ismi..." />
+        ${renderClientChips("warClient")}
+        <label>Berilgan tovar</label>
+        <select id="warProd">${prodOptionsHtml(true)}</select>
+        <label>Miqdor</label>
+        <input type="number" step="any" id="warQty" value="1" />
+        <label>Izoh (kafolat sababi)</label>
+        <input id="warNote" placeholder="Masalan: 6 oylik kafolat bo'yicha almashtirildi" />
+        <button class="btn btn-amber" style="margin-top:12px;" onclick="submitWarrantyOrBonus('warranty_item', 'war')">🛡 Garantiya saqlash</button>
+      </div>`;
+  } else if (STATE.opsMode === "bonus") {
+    if (!hasProds) return box.innerHTML = `<div class="card muted">Avval tovar qo'shing.</div>`;
+    box.innerHTML = `
+      <div class="card">
+        <b>🎁 Bonusga berilgan tovar</b>
+        <label>Mijoz ismi</label>
+        <input id="bonClient" placeholder="Mijoz ismi..." />
+        ${renderClientChips("bonClient")}
+        <label>Bonus tovar</label>
+        <select id="bonProd">${prodOptionsHtml(true)}</select>
+        <label>Miqdor</label>
+        <input type="number" step="any" id="bonQty" value="1" />
+        <label>Izoh</label>
+        <input id="bonNote" placeholder="Masalan: katta xarid uchun bonus" />
+        <button class="btn btn-green" style="margin-top:12px;" onclick="submitWarrantyOrBonus('bonus_item', 'bon')">🎁 Bonus saqlash</button>
+      </div>`;
+  } else if (STATE.opsMode === "kit") {
+    if (STATE.products.length < 2) return box.innerHTML = `<div class="card muted">Komplekt ajratish uchun kamida 2 ta tovar (komplekt va detal) bazada bo'lishi kerak. Avval ➕ Yangi tovar orqali qo'shing.</div>`;
+    box.innerHTML = `
+      <div class="card">
+        <b>🧩 Komplekt tovarni ajratish</b>
+        <div class="muted" style="margin-top:4px;">Komplekt ombordan kamayadi, tanlangan qismlar omborga qo'shiladi. Agar detal ro'yxatda bo'lmasa, avval <b>➕ Yangi tovar</b> da 0 qoldiq bilan qo'shing.</div>
+        <label>Ajratiladigan komplekt tovar (➖)</label>
+        <select id="kitMain">${prodOptionsHtml(false)}</select>
+        <label>Nechta komplekt ajratiladi?</label>
+        <input type="number" step="any" id="kitQty" value="1" />
+
+        <label>Ajratilgan qismlarni qo'shing (➕)</label>
+        <div class="row">
+          <select id="kitPartSel" style="flex:2;">${prodOptionsHtml(false)}</select>
+          <input type="number" step="any" id="kitPartQty" value="1" style="flex:0.8;" />
+          <button class="btn btn-sm" onclick="addKitPart()">+ Qo'sh</button>
+        </div>
+        <div id="kitPartsList"></div>
+
+        <label>Izoh</label>
+        <input id="kitNote" placeholder="Masalan: mijozga alohida detal uchun ajratildi" />
+        <button class="btn" style="margin-top:12px;" onclick="submitDisassembleKit()">🧩 Komplektni ajratish</button>
+      </div>`;
+    renderKitPartsList();
+  } else if (STATE.opsMode === "new") {
+    box.innerHTML = `
+      <div class="card">
+        <b>➕ Yangi tovar qo'shish</b>
         <label>Tovar nomi</label>
         <input id="npName" placeholder="Masalan: Втулка Ч-03" />
         <label>O'lchov birligi</label>
@@ -571,11 +722,13 @@ function renderInTab(root) {
         <input type="number" step="any" id="npPrice" placeholder="Masalan: 180" />
         <button class="btn btn-green" style="margin-top:12px;" onclick="submitAddProduct()">➕ Tovar qo'shish</button>
       </div>`;
-  } else if (STATE.inMode === "price" && isAdmin) {
+  } else if (STATE.opsMode === "price" && isAdmin) {
+    if (!hasProds) return box.innerHTML = `<div class="card muted">Tovarlar yo'q.</div>`;
     box.innerHTML = `
       <div class="card">
+        <b>✏️ Narx o'zgartirish</b>
         <label>Tovarni tanlang</label>
-        <select id="epProd">${STATE.products.map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${fmt(p.price)} ${p.currency})</option>`).join("")}</select>
+        <select id="epProd">${prodOptionsHtml(true)}</select>
         <div class="grid2">
           <div><label>Yangi narx</label><input type="number" step="any" id="epPrice" placeholder="Yangi narx" /></div>
           <div><label>Valyuta</label><select id="epCur"><option value="USD">USD</option><option value="UZS">UZS</option></select></div>
@@ -585,12 +738,135 @@ function renderInTab(root) {
   }
 }
 
+// Vozvrat yordamchilari
+function updateRetDefaults() {
+  const idx = Number(document.getElementById("retProd").value);
+  const p = STATE.products[idx];
+  if (!p) return;
+  const qty = parseFloat(document.getElementById("retQty").value) || 0;
+  const sum = round2(qty * p.price);
+  document.getElementById("retCurLbl").textContent = p.currency;
+  document.getElementById("retSum").value = sum;
+  const refInp = document.getElementById("retRefundActual");
+  if (refInp) refInp.value = conv(sum, p.currency, RET.payCur);
+  updateRetInfo();
+}
+function setRetMode(m, el) {
+  RET.refundMode = m;
+  setActiveChip("retModeChips", el);
+  document.getElementById("retCashBox").classList.toggle("hidden", m !== "cash");
+  updateRetInfo();
+}
+function setRetPayCur(c, el) {
+  RET.payCur = c;
+  setActiveChip("retPcChips", el);
+  document.getElementById("retPayCurLbl").textContent = c;
+  const idx = Number(document.getElementById("retProd").value);
+  const p = STATE.products[idx];
+  const sum = parseFloat(document.getElementById("retSum").value) || 0;
+  if (p) document.getElementById("retRefundActual").value = conv(sum, p.currency, c);
+}
+function updateRetInfo() {
+  const el = document.getElementById("retDebtInfo");
+  if (!el) return;
+  if (RET.refundMode !== "debt") { el.innerHTML = ""; return; }
+  const name = (document.getElementById("retClient").value || "").trim().toLowerCase();
+  const cli = STATE.clients.find(c => c.name.toLowerCase() === name);
+  if (cli) {
+    el.innerHTML = `📌 Mijozning joriy qarzi: <b>${fmt(cli.debtUzs)} UZS</b> | <b>${fmt(cli.debtUsd)} USD</b>`;
+  } else {
+    el.innerHTML = `ℹ️ Qarzidan ayirish uchun qarzdor mijozni tanlang.`;
+  }
+}
+
+async function submitReturn() {
+  const idx = Number(document.getElementById("retProd").value);
+  const p = STATE.products[idx];
+  const client = document.getElementById("retClient").value.trim();
+  const qty = parseFloat(document.getElementById("retQty").value) || 0;
+  const returnSum = parseFloat(document.getElementById("retSum").value) || 0;
+  const refundActual = RET.refundMode === "cash" ? (parseFloat(document.getElementById("retRefundActual").value) || 0) : 0;
+  const note = document.getElementById("retNote").value.trim() || "-";
+  if (!client || qty <= 0) return toast("Mijoz va miqdorni kiriting!");
+
+  const data = await apiCall("return_item", {
+    prodName: p.name, client, qty, returnSum,
+    condition: RET.condition, refundMode: RET.refundMode,
+    payType: RET.payType, payCur: RET.payCur, refundActual, note
+  });
+  if (!data.ok) return toast("❌ " + data.error);
+  applyFreshData(data); toast("✅ " + data.message);
+}
+
+async function submitDefect() {
+  const p = STATE.products[Number(document.getElementById("defProd").value)];
+  const qty = parseFloat(document.getElementById("defQty").value) || 0;
+  const note = document.getElementById("defNote").value.trim() || "-";
+  if (qty <= 0) return toast("Miqdorni kiriting!");
+  const data = await apiCall("defect_item", { prodName: p.name, qty, note });
+  if (!data.ok) return toast("❌ " + data.error);
+  applyFreshData(data); toast("✅ " + data.message);
+}
+
+async function submitWarrantyOrBonus(action, prefix) {
+  const p = STATE.products[Number(document.getElementById(prefix + "Prod").value)];
+  const client = document.getElementById(prefix + "Client").value.trim();
+  const qty = parseFloat(document.getElementById(prefix + "Qty").value) || 0;
+  const note = document.getElementById(prefix + "Note").value.trim() || "-";
+  if (!client || qty <= 0) return toast("Mijoz va miqdorni kiriting!");
+  const data = await apiCall(action, { prodName: p.name, client, qty, note });
+  if (!data.ok) return toast("❌ " + data.error);
+  applyFreshData(data); toast("✅ " + data.message);
+}
+
+// Komplekt qismlari ro'yxati
+function addKitPart() {
+  const p = STATE.products[Number(document.getElementById("kitPartSel").value)];
+  const qty = parseFloat(document.getElementById("kitPartQty").value) || 0;
+  if (!p || qty <= 0) return toast("Qism va miqdorni kiriting!");
+  const existing = STATE.kitParts.find(x => x.prodName === p.name);
+  if (existing) existing.qty = round2(existing.qty + qty);
+  else STATE.kitParts.push({ prodName: p.name, unit: p.unit, qty });
+  renderKitPartsList();
+}
+function removeKitPart(i) {
+  STATE.kitParts.splice(i, 1);
+  renderKitPartsList();
+}
+function renderKitPartsList() {
+  const el = document.getElementById("kitPartsList");
+  if (!el) return;
+  if (STATE.kitParts.length === 0) {
+    el.innerHTML = `<div class="muted" style="margin-top:6px;">Hali qismlar qo'shilmagan</div>`;
+    return;
+  }
+  el.innerHTML = STATE.kitParts.map((pt, i) => `
+    <div class="kit-part">
+      <span>➕ <b>${esc(pt.prodName)}</b> × ${fmt(pt.qty)} ${esc(pt.unit)}</span>
+      <button class="btn btn-sm btn-outline" onclick="removeKitPart(${i})">✕</button>
+    </div>`).join("");
+}
+async function submitDisassembleKit() {
+  const kitProd = STATE.products[Number(document.getElementById("kitMain").value)];
+  const kitQty = parseFloat(document.getElementById("kitQty").value) || 0;
+  const note = document.getElementById("kitNote").value.trim() || "-";
+  if (!kitProd || kitQty <= 0) return toast("Komplekt va sonini kiriting!");
+  if (STATE.kitParts.length === 0) return toast("Kamida bitta qism qo'shing!");
+
+  const data = await apiCall("disassemble_kit", {
+    kitName: kitProd.name, kitQty, parts: STATE.kitParts, note
+  });
+  if (!data.ok) return toast("❌ " + data.error);
+  STATE.kitParts = [];
+  applyFreshData(data); toast("✅ " + data.message);
+}
+
 async function submitIncoming() {
-  const prodName = document.getElementById("inProd").value;
+  const p = STATE.products[Number(document.getElementById("inProd").value)];
   const qty = parseFloat(document.getElementById("inQty").value) || 0;
   const note = document.getElementById("inNote").value.trim() || "-";
   if (qty <= 0) return toast("Miqdorni kiriting!");
-  const data = await apiCall("incoming", { prodName, qty, note });
+  const data = await apiCall("incoming", { prodName: p.name, qty, note });
   if (!data.ok) return toast("❌ " + data.error);
   applyFreshData(data); toast("✅ " + data.message);
 }
@@ -610,8 +886,9 @@ async function submitAddProduct() {
 }
 
 async function submitEditPrice() {
+  const p = STATE.products[Number(document.getElementById("epProd").value)];
   const payload = {
-    prodName: document.getElementById("epProd").value,
+    prodName: p.name,
     price: parseFloat(document.getElementById("epPrice").value) || 0,
     currency: document.getElementById("epCur").value
   };
@@ -749,13 +1026,20 @@ async function openSverkaModal(idx) {
   const c = STATE.clients[idx];
   const data = await apiCall("sverka", { client: c.name });
   if (!data.ok) return toast("❌ " + data.error);
-  const rows = (data.items || []).map(it => `
-    <div style="padding:8px 0; border-bottom:1px solid var(--border); font-size:13px;">
-      <div class="row"><b>${it.type === 'Sotuv' ? '📤 ' + esc(it.prod) + ' × ' + fmt(it.qty) : '💵 Qarz to\'lovi'}</b><span class="muted">${esc(it.date)}</span></div>
-      <div class="muted">
-        ${it.type === 'Sotuv' ? `Summa: ${fmt(it.sum)} ${it.baseCur} | To'ladi: ${fmt(it.paid)} ${it.payCur} | Nasiya: ${fmt(it.nasiya)}` : `To'ladi: ${fmt(it.paid)} ${it.payCur} (${it.payType})`}
-      </div>
-    </div>`).join("") || `<div class="muted">Operatsiyalar topilmadi</div>`;
+  const icons = { Sotuv: "📤", "Qarz tolovi": "💵", Vozvrat: "🔄", Garantiya: "🛡", Bonus: "🎁" };
+  const rows = (data.items || []).map(it => {
+    const ic = icons[it.type] || "•";
+    let detail = "";
+    if (it.type === "Sotuv") detail = `Summa: ${fmt(it.sum)} ${it.baseCur} | To'ladi: ${fmt(it.paid)} ${it.payCur} | Nasiya: ${fmt(it.nasiya)}`;
+    else if (it.type === "Qarz tolovi") detail = `To'ladi: ${fmt(it.paid)} ${it.payCur} (${it.payType})`;
+    else if (it.type === "Vozvrat") detail = `${esc(it.resType)} | ${esc(it.payType)}: ${fmt(it.paid || it.closed)} ${it.payCur}`;
+    else detail = `${esc(it.type)} (Qiymati: ${fmt(it.baseVal)} ${it.baseCur}) | ${esc(it.note)}`;
+    return `
+      <div style="padding:8px 0; border-bottom:1px solid var(--border); font-size:13px;">
+        <div class="row"><b>${ic} ${esc(it.prod)}${it.qty ? ` × ${fmt(it.qty)}` : ""}</b><span class="muted">${esc(it.date)}</span></div>
+        <div class="muted">${detail}</div>
+      </div>`;
+  }).join("") || `<div class="muted">Operatsiyalar topilmadi</div>`;
 
   openModal(`
     <div class="modal-head"><div class="modal-title">📋 Sverka: ${esc(c.name)}</div><button class="close-btn" onclick="closeModal()">✕</button></div>
@@ -764,20 +1048,48 @@ async function openSverkaModal(idx) {
   `);
 }
 
-// ==================== 4. OMBOR TABI ====================
+// ==================== 4. OMBOR + DEFEKTLAR TABI ====================
 function renderStockTab(root) {
   const isAdmin = STATE.user.role === "admin";
-  let html = "";
-  if (isAdmin && STATE.stockValue) {
-    html += `
-      <div class="card grid2">
-        <div class="stat-box"><div class="muted">Ombor qiymati (UZS)</div><div class="stat-val">${fmt(STATE.stockValue.UZS)}</div></div>
-        <div class="stat-box"><div class="muted">Ombor qiymati (USD)</div><div class="stat-val">${fmt(STATE.stockValue.USD)}</div></div>
-      </div>`;
+  let html = `
+    <div class="seg">
+      <button class="${STATE.stockMode === 'main' ? 'active' : ''}" onclick="STATE.stockMode='main'; render()">📦 Asosiy ombor (${STATE.products.length})</button>
+      <button class="${STATE.stockMode === 'defects' ? 'active' : ''}" onclick="STATE.stockMode='defects'; render()">⚠️ Defektlar (${STATE.defects.length})</button>
+    </div>`;
+
+  if (STATE.stockMode === "main") {
+    if (isAdmin && STATE.stockValue) {
+      html += `
+        <div class="card grid2">
+          <div class="stat-box"><div class="muted">Ombor qiymati (UZS)</div><div class="stat-val">${fmt(STATE.stockValue.UZS)}</div></div>
+          <div class="stat-box"><div class="muted">Ombor qiymati (USD)</div><div class="stat-val">${fmt(STATE.stockValue.USD)}</div></div>
+        </div>`;
+    }
+    html += `<input class="search" style="margin-bottom:10px;" placeholder="🔍 Ombordan qidirish..." value="${esc(STATE.search)}" oninput="STATE.search=this.value; renderStockListOnly()" /><div id="stockList"></div>`;
+    root.innerHTML = html;
+    renderStockListOnly();
+  } else {
+    if (isAdmin && STATE.defectValue) {
+      html += `
+        <div class="card grid2">
+          <div class="stat-box"><div class="muted">Defektlar (UZS)</div><div class="stat-val badge-red">${fmt(STATE.defectValue.UZS)}</div></div>
+          <div class="stat-box"><div class="muted">Defektlar (USD)</div><div class="stat-val badge-red">${fmt(STATE.defectValue.USD)}</div></div>
+        </div>`;
+    }
+    if (STATE.defects.length === 0) {
+      html += `<div class="card muted" style="text-align:center;">✅ Hozircha defekt tovarlar yo'q</div>`;
+    } else {
+      html += STATE.defects.map(d => `
+        <div class="prod-item">
+          <div>
+            <div class="prod-name">⚠️ ${esc(d.prodName)} × ${fmt(d.qty)} ${esc(d.unit)}</div>
+            <div class="prod-meta">${esc(d.date)} | ${esc(d.source)} | ${esc(d.note)}</div>
+          </div>
+          <div class="badge-red" style="white-space:nowrap;">${fmt(d.sum)} ${d.currency}</div>
+        </div>`).join("");
+    }
+    root.innerHTML = html;
   }
-  html += `<input class="search" style="margin-bottom:10px;" placeholder="🔍 Ombordan qidirish..." value="${esc(STATE.search)}" oninput="STATE.search=this.value; renderStockListOnly()" /><div id="stockList"></div>`;
-  root.innerHTML = html;
-  renderStockListOnly();
 }
 
 function renderStockListOnly() {
@@ -799,6 +1111,9 @@ function renderReportTab(root) {
   if (!d) return root.innerHTML = `<div class="card muted">Ma'lumot yo'q</div>`;
   const totUzs = round2(d.cashIn.UZS.Naqd + d.cashIn.UZS.Karta + d.cashIn.UZS["O'tkazma"]);
   const totUsd = round2(d.cashIn.USD.Naqd + d.cashIn.USD.Karta + d.cashIn.USD["O'tkazma"]);
+  const outUzs = (d.cashOut && d.cashOut.UZS) || 0;
+  const outUsd = (d.cashOut && d.cashOut.USD) || 0;
+  const sp = d.special || { returnCount: 0, returnSum: {UZS:0,USD:0}, defectCount: 0, defectVal: {UZS:0,USD:0}, warrantyCount: 0, warrantyVal: {UZS:0,USD:0}, bonusCount: 0, bonusVal: {UZS:0,USD:0}, kitCount: 0 };
 
   root.innerHTML = `
     <div class="card">
@@ -808,17 +1123,27 @@ function renderReportTab(root) {
         <div class="stat-box"><div class="muted">Savdo (USD)</div><div class="stat-val">${fmt(d.sales.USD)}</div><div class="muted">Nasiya: ${fmt(d.nasiya.USD)}</div></div>
       </div>
       <div class="stat-box" style="margin-bottom:8px;">
-        <div class="muted">⚖️ Narx farqi (Foyda / Zarar)</div>
+        <div class="muted">⚖️ Sotuv narx farqi (Foyda / Zarar)</div>
         <div class="badge-green">🟢 Foyda (${d.profitCount}): +${fmt(d.profit.UZS)} UZS | +${fmt(d.profit.USD)} USD</div>
         <div class="badge-red">🔻 Zarar (${d.lossCount}): -${fmt(d.loss.UZS)} UZS | -${fmt(d.loss.USD)} USD</div>
       </div>
       <div class="stat-box" style="margin-bottom:6px;">
-        <div class="muted">💰 Tushgan pul (UZS): <b>${fmt(totUzs)}</b></div>
+        <div class="muted">💰 Tushgan pul (UZS): <b>${fmt(totUzs)}</b>${outUzs > 0 ? ` | Vozvrat: <b class="badge-red">-${fmt(outUzs)}</b> | Sof: <b>${fmt(round2(totUzs - outUzs))}</b>` : ""}</div>
         <div class="muted">Naqd: ${fmt(d.cashIn.UZS.Naqd)} | Karta: ${fmt(d.cashIn.UZS.Karta)} | O'tkazma: ${fmt(d.cashIn.UZS["O'tkazma"])}</div>
       </div>
-      <div class="stat-box">
-        <div class="muted">💵 Tushgan pul (USD): <b>${fmt(totUsd)}</b></div>
+      <div class="stat-box" style="margin-bottom:8px;">
+        <div class="muted">💵 Tushgan pul (USD): <b>${fmt(totUsd)}</b>${outUsd > 0 ? ` | Vozvrat: <b class="badge-red">-${fmt(outUsd)}</b> | Sof: <b>${fmt(round2(totUsd - outUsd))}</b>` : ""}</div>
         <div class="muted">Naqd: ${fmt(d.cashIn.USD.Naqd)} | Karta: ${fmt(d.cashIn.USD.Karta)} | O'tkazma: ${fmt(d.cashIn.USD["O'tkazma"])}</div>
+      </div>
+      <div class="stat-box">
+        <div class="muted" style="margin-bottom:4px;">⚙️ Bugungi maxsus amallar:</div>
+        <div style="font-size:12px; line-height:1.6;">
+          🔄 Vozvrat (${sp.returnCount}): <b>${fmt(sp.returnSum.UZS)} UZS</b> | <b>${fmt(sp.returnSum.USD)} USD</b><br/>
+          ⚠️ Defekt (${sp.defectCount}): <b>${fmt(sp.defectVal.UZS)} UZS</b> | <b>${fmt(sp.defectVal.USD)} USD</b><br/>
+          🛡 Garantiya (${sp.warrantyCount}): <b>${fmt(sp.warrantyVal.UZS)} UZS</b> | <b>${fmt(sp.warrantyVal.USD)} USD</b><br/>
+          🎁 Bonus (${sp.bonusCount}): <b>${fmt(sp.bonusVal.UZS)} UZS</b> | <b>${fmt(sp.bonusVal.USD)} USD</b><br/>
+          🧩 Komplekt ajratish: <b>${sp.kitCount} ta</b>
+        </div>
       </div>
     </div>
 
@@ -836,7 +1161,7 @@ function renderReportTab(root) {
         <div class="muted" style="margin:6px 0;">
           ${esc(STATE.lastOp.date)} | <b>${esc(STATE.lastOp.type)}</b><br/>
           Mijoz: ${esc(STATE.lastOp.client)} | Jami: <b>${fmt(STATE.lastOp.total)} ${esc(STATE.lastOp.currency)}</b><br/>
-          ${STATE.lastOp.items.map(esc).join(", ")}
+          ${STATE.lastOp.items.map(esc).join("<br/>")}
         </div>
         <button class="btn btn-red" onclick="confirmDeleteLast()">🗑 Oxirgi operatsiyani bekor qilish</button>
       </div>` : ""}
@@ -852,7 +1177,7 @@ async function submitNewRate() {
 }
 
 async function confirmDeleteLast() {
-  if (!confirm("Oxirgi operatsiyani bekor qilasizmi? Ombor va qarz oldingi holatga qaytariladi.")) return;
+  if (!confirm("Oxirgi operatsiyani bekor qilasizmi? Ombor, defekt va qarz oldingi holatga qaytariladi.")) return;
   const data = await apiCall("delete_last");
   if (!data.ok) return toast("❌ " + data.error);
   applyFreshData(data); toast("✅ Bekor qilindi");
